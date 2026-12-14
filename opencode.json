@@ -1,0 +1,14 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "motor": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Motor de inferencia (PyTorch)",
+      "options": { "baseURL": "http://127.0.0.1:8765/v1" },
+      "models": {
+        "Qwen/Qwen2.5-3B-Instruct": { "name": "Qwen2.5 3B Instruct", "tool_call": true }
+      }
+    }
+  },
+  "model": "motor/Qwen/Qwen2.5-3B-Instruct"
+}

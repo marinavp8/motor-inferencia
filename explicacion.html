@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cómo funciona el motor de inferencia</title>
+<style>
+  :root{
+    --bg:#0f1419; --panel:#171e26; --panel2:#1d2630; --line:#2a3644; --fg:#e6edf3; --mute:#9aa9b8;
+    --acc:#f2b84b; --acc2:#5cc8b4; --acc3:#7aa7ff; --bad:#ff7a7a;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.65 -apple-system,"Segoe UI",system-ui,sans-serif}
+  .layout{display:grid;grid-template-columns:250px minmax(0,1fr);max-width:1200px;margin:0 auto}
+  nav{position:sticky;top:0;align-self:start;height:100vh;padding:28px 18px;border-right:1px solid var(--line);overflow:auto}
+  nav h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);margin:0 0 14px}
+  nav a{display:block;color:var(--mute);text-decoration:none;padding:6px 10px;border-radius:6px;font-size:14.5px}
+  nav a:hover{background:var(--panel);color:var(--fg)}
+  nav a b{color:var(--acc);font-family:var(--mono);margin-right:8px;font-weight:500}
+  main{padding:48px 44px 120px;min-width:0}
+  header.hero{padding-bottom:30px;border-bottom:1px solid var(--line);margin-bottom:10px}
+  .kicker{font:600 12px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--acc)}
+  h1{font-size:clamp(30px,4.5vw,46px);line-height:1.12;margin:10px 0 14px;letter-spacing:-.02em}
+  .lead{color:var(--mute);font-size:19px;max-width:62ch}
+  section{padding-top:54px}
+  h2.t{font-size:28px;margin:0 0 6px;letter-spacing:-.01em}
+  h2.t span{color:var(--acc);font-family:var(--mono);font-size:15px;display:block;margin-bottom:6px;letter-spacing:.1em}
+  h3{font-size:19px;margin:30px 0 6px}
+  p{margin:10px 0}
+  code{font-family:var(--mono);font-size:.88em;background:var(--panel2);padding:2px 6px;border-radius:5px;color:#ffd98a}
+  pre{background:#0b0f14;border:1px solid var(--line);border-radius:10px;padding:16px 18px;overflow:auto;font:13.5px/1.6 var(--mono);margin:14px 0}
+  pre code{background:none;padding:0;color:#d6e2ee;font-size:inherit}
+  .k{color:#ff9d6b}.s{color:#9bd18b}.c{color:#6b7c8d}.f{color:#7aa7ff}.n{color:#f2b84b}
+  .note,.warn,.idea{border-left:3px solid var(--acc3);background:var(--panel);padding:12px 16px;border-radius:0 8px 8px 0;margin:16px 0;font-size:16px}
+  .warn{border-color:var(--bad)} .idea{border-color:var(--acc2)}
+  .note b:first-child,.warn b:first-child,.idea b:first-child{display:block;font:600 11.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;margin-bottom:3px;color:var(--acc3)}
+  .warn b:first-child{color:var(--bad)} .idea b:first-child{color:var(--acc2)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:18px 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card h4{margin:0 0 4px;font-size:16px;color:var(--acc)} .card p{margin:0;font-size:15px;color:var(--mute)}
+  table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0}
+  th,td{border-bottom:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top}
+  th{color:var(--mute);font:600 12px var(--mono);letter-spacing:.1em;text-transform:uppercase}
+
+  /* escena paso a paso */
+  .stage{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin:20px 0}
+  .stage svg{width:100%;height:auto;display:block}
+  .ctrl{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap}
+  button{background:var(--acc);color:#1a1405;border:0;border-radius:8px;padding:9px 18px;font:600 15px inherit;cursor:pointer}
+  button.sec{background:var(--panel2);color:var(--fg);border:1px solid var(--line)}
+  button:disabled{opacity:.35;cursor:default}
+  .cap{flex:1;min-width:240px;font-size:16px}
+  .cap b{color:var(--acc)}
+  .box rect{fill:var(--panel2);stroke:var(--line);stroke-width:1.5;transition:.3s}
+  .box text{fill:var(--fg);font:600 14px var(--mono);text-anchor:middle}
+  .box .sub{fill:var(--mute);font:400 11.5px var(--mono)}
+  .box.on rect{stroke:var(--acc);fill:#2a2412}
+  .arrow{stroke:var(--line);stroke-width:2;fill:none;marker-end:url(#ah);transition:.3s}
+  .arrow.on{stroke:var(--acc);stroke-width:3}
+  .tok{opacity:0;transition:.4s}.tok.on{opacity:1}
+  .tok rect{fill:var(--acc2)} .tok text{fill:#06201b;font:600 12px var(--mono);text-anchor:middle}
+
+  .tokens{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0;font-family:var(--mono);font-size:14px}
+  .tokens span{background:var(--panel2);border:1px solid var(--line);padding:3px 8px;border-radius:6px}
+  .tokens span.hl{border-color:var(--acc);color:var(--acc)}
+  .qa{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:10px 0;padding:0}
+  .qa summary{cursor:pointer;padding:12px 16px;font-weight:600}
+  .qa div{padding:0 16px 14px;color:var(--mute)}
+  footer{margin-top:80px;color:var(--mute);font-size:14px;border-top:1px solid var(--line);padding-top:18px}
+  @media(max-width:860px){.layout{grid-template-columns:1fr}nav{display:none}main{padding:28px 18px 80px}}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h2>Índice</h2>
+  <a href="#vision"><b>01</b>Visión general</a>
+  <a href="#flujo"><b>02</b>Viaje de una petición</a>
+  <a href="#carga"><b>03</b>Cargar un modelo</a>
+  <a href="#prompt"><b>04</b>De mensajes a tensores</a>
+  <a href="#generate"><b>05</b>Generar texto</a>
+  <a href="#matrices"><b>05B</b>Matrices del transformer</a>
+  <a href="#cuentas"><b>05C</b>Cuentas de un token</a>
+  <a href="#stream"><b>06</b>Streaming e hilos</a>
+  <a href="#tools"><b>07</b>Tool-calling</a>
+  <a href="#api"><b>08</b>La API OpenAI</a>
+  <a href="#opencode"><b>09</b>Conectar OpenCode</a>
+  <a href="#tests"><b>10</b>Pruebas y límites</a>
+  <a href="#preguntas"><b>11</b>Preguntas</a>
+</nav>
+<main>
+
+<header class="hero">
+  <div class="kicker">Material de clase · PyTorch · LLM</div>
+  <h1>Cómo funciona nuestro motor de inferencia</h1>
+  <p class="lead">Un LLM es un fichero de pesos. Para que algo como OpenCode pueda “hablar” con él hace falta un programa que lo cargue en memoria, convierta texto en números, genere palabras una a una y lo exponga por HTTP. Ese programa es el motor, y cabe en unas 300 líneas de Python.</p>
+</header>
+
+<!-- 01 -->
+<section id="vision">
+  <h2 class="t"><span>01</span>Visión general</h2>
+  <p>El proyecto tiene dos piezas con responsabilidades separadas:</p>
+  <div class="grid">
+    <div class="card"><h4>motor/engine.py</h4><p>El <b>cerebro</b>. Carga modelos con PyTorch/Transformers, elige dispositivo (GPU/CPU), genera texto. No sabe nada de HTTP.</p></div>
+    <div class="card"><h4>motor/server.py</h4><p>La <b>puerta</b>. FastAPI con el formato de OpenAI: valida JSON, llama al motor y devuelve JSON o un flujo SSE. No sabe nada de PyTorch.</p></div>
+    <div class="card"><h4>opencode.json</h4><p>El <b>cliente</b>. Declara un “proveedor” cuya <code>baseURL</code> apunta a nuestro servidor.</p></div>
+  </div>
+  <div class="idea"><b>Idea clave</b>Separar motor y API permite cambiar una pieza sin tocar la otra: mañana el motor podría usar <code>llama.cpp</code> o <code>vLLM</code> y la API seguiría igual. Y como la API imita la de OpenAI, cualquier herramienta que hable con OpenAI nos sirve.</div>
+</section>
+
+<!-- 02 -->
+<section id="flujo">
+  <h2 class="t"><span>02</span>El viaje de una petición</h2>
+  <p>Pulsa <b>Siguiente</b> (o la flecha →) para seguir un mensaje desde que lo escribes en OpenCode hasta que vuelve la respuesta.</p>
+
+  <div class="stage" id="stage1">
+    <svg viewBox="0 0 900 250" role="img" aria-label="Flujo de una petición">
+      <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#f2b84b"/></marker></defs>
+      <g class="box" id="b0"><rect x="10" y="80" width="140" height="80" rx="10"/><text x="80" y="115">OpenCode</text><text class="sub" x="80" y="137">cliente</text></g>
+      <g class="box" id="b1"><rect x="210" y="80" width="140" height="80" rx="10"/><text x="280" y="115">server.py</text><text class="sub" x="280" y="137">FastAPI</text></g>
+      <g class="box" id="b2"><rect x="410" y="80" width="140" height="80" rx="10"/><text x="480" y="115">Tokenizer</text><text class="sub" x="480" y="137">texto → ids</text></g>
+      <g class="box" id="b3"><rect x="610" y="80" width="140" height="80" rx="10"/><text x="680" y="115">Modelo</text><text class="sub" x="680" y="137">PyTorch · MPS</text></g>
+      <g class="box" id="b4"><rect x="760" y="195" width="130" height="46" rx="10" /><text x="825" y="223">ids → texto</text></g>
+      <path class="arrow" id="a0" d="M150 120H208"/>
+      <path class="arrow" id="a1" d="M350 120H408"/>
+      <path class="arrow" id="a2" d="M550 120H608"/>
+      <path class="arrow" id="a3" d="M700 162V193"/>
+      <path class="arrow" id="a4" d="M758 218H300Q280 218 280 200V164"/>
+      <path class="arrow" id="a5" d="M280 78V40Q280 30 270 30H90Q80 30 80 40V78"/>
+      <g class="tok" id="t0"><rect x="30" y="8" width="100" height="22" rx="6"/><text x="80" y="24">POST /v1/chat</text></g>
+      <g class="tok" id="t3"><rect x="620" y="48" width="120" height="22" rx="6"/><text x="680" y="64">token a token</text></g>
+    </svg>
+    <div class="ctrl">
+      <button class="sec" id="prev1">← Anterior</button><button id="next1">Siguiente →</button>
+      <div class="cap" id="cap1"></div>
+    </div>
+  </div>
+
+  <table>
+    <tr><th>Paso</th><th>Qué ocurre</th><th>Dónde</th></tr>
+    <tr><td>1</td><td>OpenCode envía <code>POST /v1/chat/completions</code> con los mensajes (y las herramientas)</td><td>HTTP</td></tr>
+    <tr><td>2</td><td>FastAPI valida el JSON con Pydantic y lo convierte a diccionarios simples</td><td>server.py</td></tr>
+    <tr><td>3</td><td>La plantilla de chat da formato al texto y el tokenizer lo pasa a números</td><td>engine.py</td></tr>
+    <tr><td>4</td><td><code>model.generate()</code> predice el siguiente token, una y otra vez</td><td>PyTorch</td></tr>
+    <tr><td>5</td><td>Se decodifican los ids a texto y se buscan llamadas a herramientas</td><td>engine.py</td></tr>
+    <tr><td>6</td><td>Se empaqueta todo en el formato OpenAI y se responde</td><td>server.py</td></tr>
+  </table>
+</section>
+
+<!-- 03 -->
+<section id="carga">
+  <h2 class="t"><span>03</span>Cargar un modelo</h2>
+  <p>Un modelo de Hugging Face son dos cosas: el <b>tokenizer</b> (diccionario de trozos de texto) y los <b>pesos</b> (miles de millones de números). Cargarlos es lo más caro de todo el sistema, así que se hace <b>una vez</b> y se guarda en un diccionario.</p>
+<pre><code><span class="k">def</span> <span class="f">load</span>(self, name):
+    <span class="k">with</span> self._reg_lock:                      <span class="c"># evita cargar el mismo modelo 2 veces a la vez</span>
+        <span class="k">if</span> name <span class="k">in</span> self.models: <span class="k">return</span> self.models[name]
+        dtype = torch.float32 <span class="k">if</span> self.device == <span class="s">"cpu"</span> <span class="k">else</span> torch.float16
+        tok   = AutoTokenizer.from_pretrained(name)
+        model = AutoModelForCausalLM.from_pretrained(name, dtype=dtype).to(self.device).eval()
+        ...
+        self.models[name] = LoadedModel(name, model, tok, self.device, time.time())</code></pre>
+
+  <h3>Decisiones que conviene entender</h3>
+  <div class="grid">
+    <div class="card"><h4>Elegir dispositivo</h4><p><code>pick_device()</code> prueba CUDA (NVIDIA), luego MPS (GPU de Apple) y si no CPU. Los pesos y las entradas deben estar en el <b>mismo</b> dispositivo.</p></div>
+    <div class="card"><h4>float16 vs float32</h4><p>fp16 ocupa la mitad de memoria y es más rápido en GPU. En CPU usamos fp32 porque fp16 en CPU es lento o inestable. Un modelo de 3B: ~6 GB en fp16.</p></div>
+    <div class="card"><h4>.eval()</h4><p>Desactiva dropout y otros comportamientos de entrenamiento. Sin esto, dos preguntas iguales podrían dar salidas distintas por razones ajenas al muestreo.</p></div>
+    <div class="card"><h4>Carga perezosa</h4><p><code>get()</code> carga el modelo si no está. Así OpenCode puede pedir cualquier modelo y el motor lo descarga en la primera petición.</p></div>
+  </div>
+  <div class="note"><b>Dato real</b>Al probar el proyecto, la primera ejecución con Qwen2.5-3B tardó 45 minutos en total, casi todo descargando ~6 GB. Las siguientes cargas desde caché tardan segundos.</div>
+</section>
+
+<!-- 04 -->
+<section id="prompt">
+  <h2 class="t"><span>04</span>De mensajes a tensores</h2>
+  <p>El modelo no entiende “roles” ni JSON: solo secuencias de números. Hay dos conversiones.</p>
+
+  <h3>4.1 · Plantilla de chat</h3>
+  <p>Cada modelo se entrenó con un formato concreto de texto. <code>apply_chat_template</code> convierte la lista de mensajes a ese formato. Para Qwen:</p>
+<pre><code><span class="c"># entrada</span>
+[{<span class="s">"role"</span>:<span class="s">"user"</span>, <span class="s">"content"</span>:<span class="s">"Hola"</span>}]
+
+<span class="c"># texto que ve el modelo</span>
+&lt;|im_start|&gt;system
+You are Qwen, created by Alibaba Cloud...&lt;|im_end|&gt;
+&lt;|im_start|&gt;user
+Hola&lt;|im_end|&gt;
+&lt;|im_start|&gt;assistant        <span class="c">← add_generation_prompt=True: "ahora te toca a ti"</span></code></pre>
+  <div class="warn"><b>Error típico</b>Si concatenas los mensajes a mano en vez de usar la plantilla del modelo, la calidad cae en picado: el modelo no reconoce el formato con el que aprendió.</div>
+
+  <h3>4.2 · Tokenización</h3>
+  <p>El tokenizer parte el texto en trozos frecuentes (tokens) y devuelve su número en el vocabulario:</p>
+  <div class="tokens"><span>Hola</span><span>,</span><span> ¿</span><span>qué</span><span> tal</span><span class="hl">→ [39, 3472, 11, 7845, 2321, 30…]</span></div>
+  <p>El resultado es un tensor <code>input_ids</code> de forma <code>[1, n_tokens]</code> (1 = tamaño de lote). Lo movemos al dispositivo con <code>.to(lm.device)</code>. El número <code>n_in</code> de tokens de entrada se guarda para informar del <code>usage</code> al cliente.</p>
+</section>
+
+<!-- 05 -->
+<section id="generate">
+  <h2 class="t"><span>05</span>Generar texto</h2>
+  <p>Un LLM solo sabe hacer una cosa: dado un texto, devolver una <b>probabilidad para cada posible siguiente token</b>. Generar es repetir eso en bucle (<i>autorregresivo</i>):</p>
+
+  <div class="stage" id="stage2">
+    <svg viewBox="0 0 900 190">
+      <g class="box" id="g0"><rect x="10" y="60" width="200" height="70" rx="10"/><text x="110" y="92">Prompt</text><text class="sub" x="110" y="112">"¿Capital de España?"</text></g>
+      <g class="box" id="g1"><rect x="270" y="60" width="170" height="70" rx="10"/><text x="355" y="92">Modelo</text><text class="sub" x="355" y="112">probabilidades</text></g>
+      <g class="box" id="g2"><rect x="500" y="60" width="170" height="70" rx="10"/><text x="585" y="92">Muestreo</text><text class="sub" x="585" y="112">temp · top_p</text></g>
+      <g class="box" id="g3"><rect x="730" y="60" width="160" height="70" rx="10"/><text x="810" y="92">Token</text><text class="sub" x="810" y="112" id="gtxt">—</text></g>
+      <path class="arrow" id="h0" d="M210 95H268"/><path class="arrow" id="h1" d="M440 95H498"/><path class="arrow" id="h2" d="M670 95H728"/>
+      <path class="arrow" id="h3" d="M810 132V165H110V134"/>
+      <text x="460" y="160" fill="#9aa9b8" font-family="monospace" font-size="12" text-anchor="middle">el token nuevo se añade al prompt y se repite</text>
+    </svg>
+    <div class="ctrl">
+      <button class="sec" id="prev2">← Anterior</button><button id="next2">Siguiente →</button>
+      <div class="cap" id="cap2"></div>
+    </div>
+  </div>
+
+  <h3>Parámetros de muestreo</h3>
+<pre><code><span class="k">if</span> p.temperature <span class="k">and</span> p.temperature &gt; 0:
+    kw.update(do_sample=<span class="n">True</span>, temperature=p.temperature, top_p=p.top_p)
+<span class="k">else</span>:
+    kw.update(do_sample=<span class="n">False</span>)          <span class="c"># greedy: siempre el token más probable</span></code></pre>
+  <table>
+    <tr><th>Parámetro</th><th>Qué hace</th><th>Efecto</th></tr>
+    <tr><td><code>temperature</code></td><td>Divide los logits antes del softmax</td><td>0 = determinista · alto = más creativo/errático</td></tr>
+    <tr><td><code>top_p</code></td><td>Solo se sortea entre los tokens que suman p de probabilidad</td><td>Recorta las colas absurdas</td></tr>
+    <tr><td><code>max_tokens</code></td><td>Tope de tokens nuevos</td><td>Si se alcanza → <code>finish_reason: "length"</code></td></tr>
+    <tr><td><code>stop</code></td><td>Cadenas que cortan la generación</td><td>Se aplican con <code>stop_strings</code> y de nuevo al texto final</td></tr>
+  </table>
+
+  <h3>La llamada real</h3>
+<pre><code><span class="k">with</span> lm.lock, torch.inference_mode():
+    out = lm.model.generate(**inputs, **self._kwargs(lm, p))
+new  = out[0][n_in:]                       <span class="c"># out incluye el prompt: nos quedamos solo con lo nuevo</span>
+text = lm.tokenizer.decode(new, skip_special_tokens=<span class="n">True</span>)</code></pre>
+  <div class="idea"><b>Por qué inference_mode</b>PyTorch normalmente guarda información para calcular gradientes (entrenar). En inferencia no hace falta: <code>inference_mode()</code> lo desactiva y ahorra memoria y tiempo.</div>
+</section>
+
+<!-- 05B -->
+<section id="matrices">
+  <h2 class="t"><span>05·B</span>Dentro de <code>generate()</code>: las matrices del transformer</h2>
+  <p>Todo lo que hace <code>model.generate()</code> son <b>multiplicaciones de matrices</b> y unas pocas funciones elementales (normalizar, exponenciar, multiplicar elemento a elemento). Usamos las dimensiones reales de Qwen2.5-3B, leídas de su <code>config.json</code>:</p>
+  <table>
+    <tr><th>Símbolo</th><th>Valor</th><th>Significado</th></tr>
+    <tr><td><code>T</code></td><td>variable</td><td>tokens de la secuencia (en el ejemplo, T = 6)</td></tr>
+    <tr><td><code>d</code> = hidden_size</td><td>2048</td><td>tamaño del vector que representa a cada token</td></tr>
+    <tr><td><code>L</code></td><td>36</td><td>capas (bloques) idénticas apiladas</td></tr>
+    <tr><td><code>H</code> / <code>H_kv</code></td><td>16 / 2</td><td>cabezas de consulta / cabezas de clave-valor</td></tr>
+    <tr><td><code>d_h</code></td><td>128</td><td>tamaño por cabeza = 2048 / 16</td></tr>
+    <tr><td><code>d_ff</code></td><td>11008</td><td>ancho de la capa intermedia del MLP</td></tr>
+    <tr><td><code>V</code></td><td>151 936</td><td>tamaño del vocabulario</td></tr>
+  </table>
+  <div class="idea"><b>Cómo leer las formas</b>Un tensor <code>[T, d]</code> es una matriz con T filas (una por token) y d columnas. Multiplicar <code>[T, d] @ [d, m]</code> da <code>[T, m]</code>: se aplica la misma transformación a cada token. Los pesos del modelo son esas matrices <code>[d, m]</code>, y son lo que se descarga.</div>
+
+  <h3>Vista de conjunto</h3>
+<pre><code>ids [T]
+ │  <span class="f">1. Embedding</span>            E[ids]                          →  X   [T, 2048]
+ ▼
+ ┌─ repetir <span class="n">36</span> veces (capa l) ───────────────────────────────────────┐
+ │   <span class="f">2. RMSNorm</span>                                                      │
+ │   <span class="f">3. Atención</span>  Q,K,V = X·Wq, X·Wk, X·Wv ; softmax(QKᵀ/√128)·V ; ·Wo  │
+ │   X ← X + salida_atención                    <span class="c">(conexión residual)</span>     │
+ │   <span class="f">4. RMSNorm</span>                                                      │
+ │   <span class="f">5. MLP SwiGLU</span>  (silu(X·Wgate) ⊙ (X·Wup)) · Wdown                 │
+ │   X ← X + salida_MLP                         <span class="c">(conexión residual)</span>     │
+ └──────────────────────────────────────────────────────────────┘
+ │  <span class="f">6. RMSNorm final</span>
+ ▼
+ <span class="f">7. LM head</span>   solo la última fila:  x_T · Eᵀ   →  logits [151936]
+ ▼  softmax → probabilidades → muestreo → token nuevo</code></pre>
+
+  <h3>1 · Embedding: tabla de consulta</h3>
+  <p>Matriz <code>E</code> de <code>[151936, 2048]</code>. Cada token id selecciona una <b>fila</b>. No hay multiplicación: es indexar (equivale a multiplicar un vector one-hot por <code>E</code>).</p>
+<pre><code>X = E[ids]            <span class="c"># [6] → [6, 2048]</span></code></pre>
+  <p>En este modelo <code>tie_word_embeddings = true</code>: la misma matriz <code>E</code> se reutiliza al final como LM head, ahorrando 311 M de parámetros.</p>
+
+  <h3>2 · RMSNorm: estabilizar la escala</h3>
+  <p>Para cada fila <code>x</code> (un token), se divide por su raíz del valor cuadrático medio y se escala con un vector aprendido <code>g</code> de tamaño 2048:</p>
+<pre><code>RMSNorm(x) = x / sqrt( mean(x²) + 1e-6 ) ⊙ g        <span class="c"># [T,2048] → [T,2048]</span></code></pre>
+  <p>No cambia la forma. Sin esto, tras decenas de capas los valores explotarían o se desvanecerían.</p>
+
+  <h3>3 · Autoatención: cada token mira a los anteriores</h3>
+  <p>Es el corazón del transformer. Tres proyecciones lineales (tres multiplicaciones de matrices) crean, para cada token, una <b>consulta</b> (Q: “qué busco”), una <b>clave</b> (K: “qué ofrezco”) y un <b>valor</b> (V: “qué contenido aporto”):</p>
+  <table>
+    <tr><th>Operación</th><th>Forma</th><th>Peso</th></tr>
+    <tr><td><code>Q = X · Wq</code></td><td>[6,2048] @ [2048,2048] → [6,2048]</td><td>4,19 M</td></tr>
+    <tr><td><code>K = X · Wk</code></td><td>[6,2048] @ [2048, <b>256</b>] → [6,256]</td><td>0,52 M</td></tr>
+    <tr><td><code>V = X · Wv</code></td><td>[6,2048] @ [2048, <b>256</b>] → [6,256]</td><td>0,52 M</td></tr>
+  </table>
+  <p>Después se <b>reorganizan</b> en cabezas (sin cálculo, solo cambiar la forma): Q → <code>[16 cabezas, 6, 128]</code>; K y V → <code>[2 cabezas, 6, 128]</code>.</p>
+
+  <div class="note"><b>GQA (Grouped-Query Attention)</b>Hay 16 cabezas de consulta pero solo 2 de clave/valor: cada par K/V lo comparten 8 cabezas Q. Es la razón de que Wk y Wv sean 8 veces más pequeñas (256 en vez de 2048), y lo importante: la <b>caché KV es 8 veces menor</b>.</div>
+
+  <h3>3.1 · RoPE: meter la posición</h3>
+  <p>La atención por sí sola ignora el orden. RoPE rota cada par de componentes de Q y K un ángulo que depende de la posición del token (<code>θ_base = 1 000 000</code>). Es una multiplicación elemento a elemento con senos y cosenos, no una matriz grande. Resultado: el producto Q·K depende de la <b>distancia relativa</b> entre tokens.</p>
+
+  <h3>3.2 · Puntuaciones, máscara y softmax (por cabeza)</h3>
+<pre><code>S = Q · Kᵀ / √128           <span class="c"># [6,128] @ [128,6] → [6,6]   (T×T: cuánto mira cada token a cada otro)</span>
+S = S + máscara_causal       <span class="c"># −∞ por encima de la diagonal: un token no ve el futuro</span>
+A = softmax(S, por filas)    <span class="c"># cada fila suma 1 → pesos de atención</span>
+Z = A · V                    <span class="c"># [6,6] @ [6,128] → [6,128]   mezcla ponderada de valores</span></code></pre>
+<pre><code>        t1   t2   t3   t4   t5   t6          <span class="c">máscara causal (✓ = puede mirar)</span>
+ t1  [  ✓    ·    ·    ·    ·    ·  ]
+ t2  [  ✓    ✓    ·    ·    ·    ·  ]
+ t3  [  ✓    ✓    ✓    ·    ·    ·  ]
+ ...
+ t6  [  ✓    ✓    ✓    ✓    ✓    ✓  ]       <span class="c">← solo esta fila decide el siguiente token</span></code></pre>
+  <ul>
+    <li>Dividir por <code>√d_h</code> evita que los productos escalares crezcan con la dimensión y saturen el softmax.</li>
+    <li>Esta matriz <code>[T,T]</code> es lo que hace que el coste crezca <b>cuadráticamente</b> con el contexto.</li>
+    <li>Se hace en paralelo para las 16 cabezas, cada una con su propia matriz de atención.</li>
+  </ul>
+
+  <h3>3.3 · Concatenar y proyectar</h3>
+<pre><code>Z = concatenar(16 cabezas)   <span class="c"># [16, 6, 128] → [6, 2048]</span>
+O = Z · Wo                   <span class="c"># [6,2048] @ [2048,2048] → [6,2048]</span>
+X = X + O                    <span class="c"># conexión residual: se SUMA, no se reemplaza</span></code></pre>
+  <p>La <b>conexión residual</b> hace que cada capa solo aporte una corrección al vector del token. Permite apilar 36 capas sin que el gradiente (y la información) se pierda.</p>
+
+  <h3>4 · MLP con SwiGLU: “pensar” sobre cada token</h3>
+  <p>La atención mueve información <i>entre</i> tokens; el MLP procesa cada token <i>por separado</i>. Aquí están ~88 % de los parámetros de cada capa.</p>
+<pre><code>G = X · Wgate        <span class="c"># [6,2048] @ [2048,11008] → [6,11008]   (expandir ×5,4)</span>
+U = X · Wup          <span class="c"># [6,2048] @ [2048,11008] → [6,11008]</span>
+H = silu(G) ⊙ U      <span class="c"># elemento a elemento: silu(x) = x · sigmoid(x); ⊙ = "puerta"</span>
+M = H · Wdown        <span class="c"># [6,11008] @ [11008,2048] → [6,2048]   (volver a d)</span>
+X = X + M            <span class="c"># residual</span></code></pre>
+  <p><code>silu(G)</code> actúa como una <b>puerta</b> que decide cuánto de <code>U</code> pasa. Sin esa no linealidad, apilar capas equivaldría a una sola multiplicación de matrices y el modelo no podría aprender nada complejo.</p>
+
+  <h3>5 · LM head: de vector a vocabulario</h3>
+<pre><code>x   = RMSNorm(X)[-1]         <span class="c"># solo la ÚLTIMA fila: [2048]</span>
+logits = x · Eᵀ              <span class="c"># [2048] @ [2048,151936] → [151936]   una puntuación por token</span>
+p = softmax(logits / temperature)</code></pre>
+  <p>Aquí enlaza con la sección anterior: <code>temperature</code> divide estos logits, <code>top_p</code> recorta <code>p</code> y se sortea. El token elegido vuelve a empezar el ciclo.</p>
+
+  <h3>Cuánto pesa cada parte (por capa)</h3>
+  <table>
+    <tr><th>Bloque</th><th>Matrices</th><th>Parámetros</th></tr>
+    <tr><td>Atención</td><td>Wq, Wk, Wv, Wo</td><td>9,44 M</td></tr>
+    <tr><td>MLP</td><td>Wgate, Wup, Wdown</td><td>67,63 M</td></tr>
+    <tr><td><b>Una capa</b></td><td></td><td><b>77,07 M</b></td></tr>
+    <tr><td>× 36 capas</td><td></td><td>2 774 M</td></tr>
+    <tr><td>+ Embedding (compartido con LM head)</td><td>E [151936, 2048]</td><td>311 M</td></tr>
+    <tr><td><b>Total</b></td><td></td><td><b>≈ 3,09 B</b></td></tr>
+  </table>
+  <p>Cálculo de memoria: 3,09 B × 2 bytes (fp16) ≈ <b>6,2 GB</b>, que es justo lo que ocupó la descarga.</p>
+
+  <h3>La caché KV: por qué generar el token 100 no cuesta como el primero</h3>
+  <p>Al generar, los K y V de los tokens anteriores <b>no cambian</b>. Así que <code>generate()</code> los guarda y, en cada paso nuevo, procesa <b>un solo token</b>:</p>
+  <table>
+    <tr><th>Fase</th><th>Entrada a las capas</th><th>Forma de las multiplicaciones</th><th>Limitado por</th></tr>
+    <tr><td><b>Prefill</b> (leer el prompt)</td><td>los T tokens a la vez</td><td><code>[T,2048] @ [2048,·]</code> — matriz × matriz</td><td>cálculo (GPU saturada)</td></tr>
+    <tr><td><b>Decode</b> (generar)</td><td>1 token</td><td><code>[1,2048] @ [2048,·]</code> — vector × matriz</td><td><b>ancho de banda de memoria</b></td></tr>
+  </table>
+  <p>En decode hay que leer los ~6 GB de pesos de memoria para producir <i>un</i> token, y el cálculo por byte leído es muy bajo. Por eso la velocidad de generación depende más del ancho de banda de la memoria que de los “TFLOPS”. Es también por lo que el batching ayuda tanto: con varias peticiones juntas, la misma lectura de pesos sirve para varios tokens.</p>
+  <p><b>Tamaño de la caché por token</b> = 36 capas × 2 (K y V) × 256 × 2 bytes = <b>36 864 bytes ≈ 36 KB</b>. Un contexto de 10 000 tokens ocupa ~360 MB. Sin GQA (2048 en vez de 256) serían 8 veces más: ~2,9 GB.</p>
+
+  <div class="warn"><b>Conexión con OpenCode</b>OpenCode manda un prompt de sistema muy largo (miles de tokens). Todo ese texto pasa por el <i>prefill</i>, con una matriz de atención <code>[T,T]</code> por cabeza y capa: la primera respuesta tarda notablemente más que las siguientes palabras. Es el coste cuadrático de la atención.</div>
+
+  <h3>Resumen en una línea por operación</h3>
+  <table>
+    <tr><th>Operación</th><th>Tipo</th><th>Para qué</th></tr>
+    <tr><td>Embedding</td><td>indexado</td><td>id → vector</td></tr>
+    <tr><td>RMSNorm</td><td>elemento a elemento</td><td>mantener la escala estable</td></tr>
+    <tr><td>Wq, Wk, Wv, Wo</td><td>matmul</td><td>crear y recombinar consultas, claves y valores</td></tr>
+    <tr><td>RoPE</td><td>rotación</td><td>codificar posición relativa</td></tr>
+    <tr><td>QKᵀ, softmax, ·V</td><td>matmul + softmax</td><td>decidir a qué tokens mirar y mezclar su información</td></tr>
+    <tr><td>Wgate, Wup, Wdown + SiLU</td><td>matmul + no linealidad</td><td>procesar cada token (donde se almacena el “conocimiento”)</td></tr>
+    <tr><td>Residuales</td><td>suma</td><td>cada capa corrige, no reescribe</td></tr>
+    <tr><td>LM head + softmax</td><td>matmul + softmax</td><td>vector final → probabilidad por token</td></tr>
+  </table>
+
+  <details class="qa"><summary>Ejercicio: ¿cuántos FLOPs cuesta generar un token?</summary><div>Cada parámetro participa en una multiplicación y una suma: ≈ 2 FLOPs por parámetro. 3,09 B × 2 ≈ <b>6,2 GFLOPs por token</b> (más la atención sobre la caché, que crece con T). Si la memoria entrega 100 GB/s y hay que leer 6,2 GB por token, el techo es ~16 tokens/s sin importar lo potente que sea el cálculo.</div></details>
+  <details class="qa"><summary>Ejercicio: ¿por qué solo la última fila pasa por el LM head?</summary><div>Las demás filas predicen tokens que ya conocemos (los del prompt). Calcular <code>[T,2048] @ [2048,151936]</code> entero sería T veces más caro y no aporta nada al generar.</div></details>
+</section>
+
+<!-- 05C -->
+<section id="cuentas">
+  <h2 class="t"><span>05·C</span>Las cuentas: qué cuesta producir UN token nuevo</h2>
+  <p>Contamos exactamente las operaciones de un paso de <i>decode</i> (con caché KV): entra <b>un</b> token, y <code>T</code> es el número de tokens en contexto incluido el nuevo. Una <b>MAC</b> (multiply-accumulate) es una multiplicación más una suma = <b>2 FLOPs</b>. Una multiplicación <code>[1,a] @ [a,b]</code> cuesta <code>a·b</code> MACs.</p>
+
+  <h3>A · Una capa (de las 36)</h3>
+  <table>
+    <tr><th>Operación</th><th>Forma</th><th>Cuenta</th><th>MACs</th></tr>
+    <tr><td><code>q = x·Wq</code></td><td>[1,2048]@[2048,2048]</td><td>2048 × 2048</td><td>4 194 304</td></tr>
+    <tr><td><code>k = x·Wk</code></td><td>[1,2048]@[2048,256]</td><td>2048 × 256</td><td>524 288</td></tr>
+    <tr><td><code>v = x·Wv</code></td><td>[1,2048]@[2048,256]</td><td>2048 × 256</td><td>524 288</td></tr>
+    <tr><td><code>S = q·Kᵀ</code> (16 cabezas)</td><td>[1,128]@[128,T] ×16</td><td>16 × 128 × <b>T</b></td><td>2048 · T</td></tr>
+    <tr><td><code>Z = A·V</code> (16 cabezas)</td><td>[1,T]@[T,128] ×16</td><td>16 × T × 128</td><td>2048 · T</td></tr>
+    <tr><td><code>o = Z·Wo</code></td><td>[1,2048]@[2048,2048]</td><td>2048 × 2048</td><td>4 194 304</td></tr>
+    <tr><td><code>G = x·Wgate</code></td><td>[1,2048]@[2048,11008]</td><td>2048 × 11008</td><td>22 544 384</td></tr>
+    <tr><td><code>U = x·Wup</code></td><td>[1,2048]@[2048,11008]</td><td>2048 × 11008</td><td>22 544 384</td></tr>
+    <tr><td><code>M = H·Wdown</code></td><td>[1,11008]@[11008,2048]</td><td>11008 × 2048</td><td>22 544 384</td></tr>
+    <tr><td><b>Total por capa</b></td><td></td><td></td><td><b>77 070 336 + 4096 · T</b></td></tr>
+  </table>
+  <p>Las operaciones <b>no matriciales</b> (2 RMSNorm, RoPE, softmax de 16·T valores, SiLU, producto ⊙, 2 sumas residuales) son del orden de 10<sup>5</sup> operaciones por capa: <b>menos del 0,1 %</b> del total. Para estimar el coste se pueden ignorar; lo que cuenta son las multiplicaciones de matrices.</p>
+
+  <h3>B · El modelo completo</h3>
+  <table>
+    <tr><th>Concepto</th><th>Cuenta</th><th>MACs</th></tr>
+    <tr><td>36 capas, parte fija</td><td>36 × 77 070 336</td><td>2 774 532 096</td></tr>
+    <tr><td>36 capas, parte de atención sobre la caché</td><td>36 × 4096 × T</td><td>147 456 · T</td></tr>
+    <tr><td>LM head</td><td>2048 × 151 936</td><td>311 164 928</td></tr>
+    <tr><td><b>Total</b></td><td></td><td><b>3 085 697 024 + 147 456 · T</b></td></tr>
+    <tr><td><b>FLOPs</b> (× 2)</td><td></td><td><b>6 171 394 048 + 294 912 · T</b> ≈ 6,17 G + 0,29 M·T</td></tr>
+  </table>
+  <div class="idea"><b>Regla de bolsillo</b>FLOPs por token ≈ <b>2 × nº de parámetros</b>. Con 3,09 B de parámetros salen 6,17 GFLOPs: la cuenta de arriba lo confirma, porque cada peso se usa exactamente una vez por token. El embedding de entrada no cuenta (es indexar), pero al estar compartido con el LM head, sus 311 M sí se multiplican al final.</div>
+
+  <h3>C · Cuánto crece con el contexto</h3>
+  <table>
+    <tr><th>T (contexto)</th><th>MACs totales</th><th>GFLOPs</th><th>Extra por la atención</th><th>Caché KV</th></tr>
+    <tr><td>10</td><td>3 087 M</td><td>6,17</td><td>+0,05 %</td><td>0,37 MB</td></tr>
+    <tr><td>100</td><td>3 100 M</td><td>6,20</td><td>+0,5 %</td><td>3,7 MB</td></tr>
+    <tr><td>1 000</td><td>3 233 M</td><td>6,47</td><td>+4,8 %</td><td>37 MB</td></tr>
+    <tr><td>10 000</td><td>4 560 M</td><td>9,12</td><td><b>+48 %</b></td><td>369 MB</td></tr>
+  </table>
+  <p>Con contextos cortos el coste por token es <b>casi constante</b> y lo dominan los pesos del modelo. Solo con contextos largos (miles de tokens, como los que manda OpenCode) la atención empieza a pesar de verdad.</p>
+
+  <h3>D · Cuántos bytes hay que leer</h3>
+  <p>Cada peso se lee de memoria una vez por token. En fp16 (2 bytes):</p>
+<pre><code>pesos:   3 085 697 024 × 2 bytes = <span class="n">6 171 394 048 B</span>  ≈ 6,17 GB
+caché:   T × 36 864 B            (a T = 100: 3,7 MB → despreciable frente a los pesos)</code></pre>
+  <p>Comprobación contra la realidad: el fichero descargado declara <code>total_size = 6 171 877 376</code> bytes. La diferencia con nuestra cuenta (483 KB) son las normas y los sesgos de Q/K/V, que no incluimos.</p>
+
+  <h3>E · Contrastar con una medición real</h3>
+  <p>Medimos nuestro propio servidor (Qwen2.5-3B, GPU MPS, <code>temperature=0</code>, prompt de 45 tokens). Para quitar el coste del prefill y del HTTP se restan dos ejecuciones: una de 16 tokens y otra de 144.</p>
+<pre><code>tiempo(144 tokens) − tiempo(16 tokens)
+─────────────────────────────────────  =  <span class="n">24,5 ms por token</span>   →   <span class="n">≈ 41 tokens/s</span>
+            144 − 16</code></pre>
+  <table>
+    <tr><th>Magnitud</th><th>Cuenta</th><th>Resultado</th></tr>
+    <tr><td>Velocidad de cálculo efectiva</td><td>6,2 GFLOPs ÷ 24,5 ms</td><td>≈ 250 GFLOP/s</td></tr>
+    <tr><td>Ancho de banda de memoria efectivo</td><td>6,17 GB ÷ 24,5 ms</td><td>≈ <b>252 GB/s</b></td></tr>
+  </table>
+  <div class="note"><b>Cómo interpretarlo</b>250 GFLOP/s es muy poco para una GPU moderna (que sostiene varios TFLOP/s), pero 252 GB/s <i>sí</i> es del orden del ancho de banda de memoria de un Mac con chip de la familia M. Conclusión: en decode el cuello de botella es <b>leer los pesos</b>, no multiplicarlos. Es la confirmación experimental de lo que predice la teoría.</div>
+  <div class="warn"><b>Honestidad de la medición</b>Es <b>una</b> medición en <b>un</b> equipo, con contexto corto y con la sobrecarga de Python y Transformers incluida. Sirve para entender el orden de magnitud, no como benchmark. Repetirla varias veces y con contextos distintos es un buen ejercicio.</div>
+
+  <h3>F · Y si fueran muchos tokens a la vez (prefill)</h3>
+  <p>Con un prompt de <code>n</code> tokens, las multiplicaciones con pesos se hacen para todos a la vez: ≈ <code>n × 6,17 GFLOPs</code> más la atención, que crece con <code>n²</code>. Por ejemplo, n = 45: ≈ 278 GFLOPs, pero se leen los pesos <b>una sola vez</b>. Por eso el prefill procesa cientos o miles de tokens por segundo mientras el decode va a decenas: el mismo gasto de memoria se reparte entre muchos tokens.</p>
+
+  <details class="qa"><summary>Ejercicio: si cambiamos a un modelo de 7B en fp16, ¿cuánto sería el techo de velocidad con el mismo ancho de banda (≈ 252 GB/s)?</summary><div>Bytes por token ≈ 7,6 G parámetros × 2 = 15,2 GB. Tiempo mínimo ≈ 15,2 ÷ 252 ≈ 60 ms, es decir ≈ <b>16 tokens/s</b>. Con cuantización a 4 bits (≈ 0,5 byte por parámetro) leería ≈ 3,8 GB y subiría a ≈ 66 tokens/s en teoría. Por eso cuantizar acelera tanto: se reduce el tráfico de memoria, no los FLOPs. (Es una estimación teórica: no se ha medido con ese modelo.)</div></details>
+  <details class="qa"><summary>Ejercicio: ¿a partir de qué T la atención cuesta tanto como el resto del modelo?</summary><div>Cuando <code>147 456 · T = 3 085 697 024</code>, es decir <code>T ≈ 20 926</code> tokens. A ese contexto, la atención sobre la caché iguala a todas las multiplicaciones con pesos.</div></details>
+  <details class="qa"><summary>Ejercicio: ¿cuántos tokens por segundo daría un chip con 100 GB/s?</summary><div>Con 6,17 GB por token: 100 ÷ 6,17 ≈ <b>16 tokens/s</b>. (Es el ejemplo de la sección anterior; nuestro equipo, con más ancho de banda, midió ≈ 41.)</div></details>
+</section>
+
+<!-- 06 -->
+<section id="stream">
+  <h2 class="t"><span>06</span>Streaming e hilos</h2>
+  <p>Sin streaming el usuario espera a que se genere <i>toda</i> la respuesta. Con streaming ve cada token según sale. El problema: <code>generate()</code> es <b>bloqueante</b>, no devuelve nada hasta terminar.</p>
+  <p>La solución es un patrón productor/consumidor con un hilo:</p>
+<pre><code>streamer = TextIteratorStreamer(tokenizer, skip_prompt=<span class="n">True</span>, skip_special_tokens=<span class="n">True</span>)
+
+<span class="k">def</span> <span class="f">run</span>():                                   <span class="c"># PRODUCTOR: hilo aparte</span>
+    <span class="k">with</span> lm.lock, torch.inference_mode():
+        lm.model.generate(**kw, streamer=streamer)   <span class="c"># va metiendo texto en una cola</span>
+
+threading.Thread(target=run, daemon=<span class="n">True</span>).start()
+<span class="k">for</span> piece <span class="k">in</span> streamer:                       <span class="c"># CONSUMIDOR: hilo de la petición</span>
+    <span class="k">yield</span> piece                          <span class="c"># → el servidor lo envía como SSE</span></code></pre>
+  <div class="grid">
+    <div class="card"><h4>SSE (Server-Sent Events)</h4><p>Cada fragmento viaja como <code>data: {json}\n\n</code>. Al final, <code>data: [DONE]</code>. Es el formato que OpenAI define y OpenCode espera.</p></div>
+    <div class="card"><h4>El candado <code>lm.lock</code></h4><p>Un modelo solo puede ejecutar <b>una</b> generación a la vez en nuestro diseño simple. Si llegan dos peticiones, la segunda espera. Es correcto pero no escala.</p></div>
+  </div>
+  <div class="note"><b>Para pensar</b>¿Cómo atienden varias peticiones a la vez los servidores serios (vLLM, TGI)? Con <i>continuous batching</i>: juntan tokens de varias peticiones en un mismo paso del modelo. Es la gran diferencia con este motor didáctico.</div>
+</section>
+
+<!-- 07 -->
+<section id="tools">
+  <h2 class="t"><span>07</span>Tool-calling: que el modelo “use herramientas”</h2>
+  <p>Un LLM solo produce texto. Para que OpenCode pueda editar ficheros, el truco es un <b>acuerdo de formato</b>:</p>
+  <ol>
+    <li>OpenCode envía la lista de herramientas (<code>write</code>, <code>read</code>, <code>bash</code>…) con su esquema JSON.</li>
+    <li>La plantilla de chat de Qwen las inserta en el prompt y le enseña al modelo a pedirlas escribiendo un bloque <code>&lt;tool_call&gt;</code>.</li>
+    <li>El motor <b>detecta ese bloque en el texto</b> y lo convierte a una llamada estructurada.</li>
+    <li>OpenCode ejecuta la herramienta de verdad y manda el resultado con <code>role: "tool"</code>.</li>
+    <li>El modelo lee el resultado y responde.</li>
+  </ol>
+<pre><code><span class="c"># lo que escribe el modelo</span>
+&lt;tool_call&gt;
+{<span class="s">"name"</span>: <span class="s">"write"</span>, <span class="s">"arguments"</span>: {<span class="s">"filePath"</span>: <span class="s">"hola.txt"</span>, <span class="s">"content"</span>: <span class="s">"hola mundo"</span>}}
+&lt;/tool_call&gt;
+
+<span class="c"># lo que devuelve nuestra API</span>
+<span class="s">"tool_calls"</span>: [{ <span class="s">"id"</span>: <span class="s">"call_8f2a…"</span>, <span class="s">"type"</span>: <span class="s">"function"</span>,
+   <span class="s">"function"</span>: { <span class="s">"name"</span>: <span class="s">"write"</span>, <span class="s">"arguments"</span>: <span class="s">"{\"filePath\":…}"</span> } }]
+<span class="s">"finish_reason"</span>: <span class="s">"tool_calls"</span></code></pre>
+
+  <h3>Detalles que dan problemas</h3>
+  <div class="grid">
+    <div class="card"><h4>arguments: string ↔ dict</h4><p>OpenAI manda <code>arguments</code> como <b>string JSON</b>; la plantilla de Qwen espera un <b>dict</b>. Al reenviar el historial, <code>Msg.flat()</code> hace <code>json.loads</code>; al responder, <code>parse_tool_calls</code> hace <code>json.dumps</code>.</p></div>
+    <div class="card"><h4>Regex con <code>re.S</code></h4><p><code>&lt;tool_call&gt;\s*(\{.*?\})\s*&lt;/tool_call&gt;</code> con <code>.*?</code> “perezoso” y <code>re.S</code> para que el punto cruce saltos de línea. Si el JSON es inválido, se ignora ese bloque.</p></div>
+    <div class="card"><h4>Streaming con herramientas</h4><p>No se puede emitir token a token: hay que ver el texto completo para saber si hay <code>&lt;tool_call&gt;</code>. Por eso en ese caso generamos entero y luego enviamos los fragmentos.</p></div>
+    <div class="card"><h4>tool_choice: "none"</h4><p>Si el cliente lo pide, no pasamos las herramientas a la plantilla y el modelo responde con texto normal.</p></div>
+  </div>
+  <div class="warn"><b>Realidad</b>El motor solo <i>traduce</i> el formato. Que el modelo elija bien la herramienta y los argumentos depende de su calidad. En nuestra prueba, el 3B recibió “crea <code>hola.txt</code>” y creó <code>hello.txt</code>: la herramienta funcionó, el modelo se equivocó de nombre.</div>
+</section>
+
+<!-- 08 -->
+<section id="api">
+  <h2 class="t"><span>08</span>La API compatible con OpenAI</h2>
+  <p>Que imitemos <i>su</i> contrato es lo que nos da compatibilidad gratis con decenas de herramientas.</p>
+  <table>
+    <tr><th>Endpoint</th><th>Para qué</th></tr>
+    <tr><td><code>GET /health</code></td><td>Dispositivo y modelos cargados</td></tr>
+    <tr><td><code>GET /v1/models</code></td><td>Lista de modelos (los clientes la usan para descubrirlos)</td></tr>
+    <tr><td><code>POST /v1/chat/completions</code></td><td>El principal: normal o con <code>stream:true</code></td></tr>
+    <tr><td><code>POST /v1/models/load</code></td><td>Precargar un modelo (extensión nuestra)</td></tr>
+    <tr><td><code>DELETE /v1/models/{nombre}</code></td><td>Descargar y liberar memoria (extensión nuestra)</td></tr>
+  </table>
+  <h3>Probarlo a mano</h3>
+<pre><code>curl localhost:8765/v1/chat/completions -H <span class="s">'content-type: application/json'</span> -d <span class="s">'{
+  "model": "Qwen/Qwen2.5-3B-Instruct",
+  "messages": [{"role":"user","content":"Di hola"}],
+  "max_tokens": 32, "temperature": 0
+}'</span></code></pre>
+  <div class="note"><b>Pydantic</b>Las clases <code>ChatReq</code> y <code>Msg</code> validan la entrada: si falta <code>messages</code> o <code>max_tokens</code> no es un entero, FastAPI responde 422 sin que escribamos código de validación. <code>Msg.content</code> admite string o lista de partes porque algunos clientes envían <code>[{"type":"text","text":…}]</code>.</div>
+</section>
+
+<!-- 09 -->
+<section id="opencode">
+  <h2 class="t"><span>09</span>Conectar OpenCode</h2>
+  <p>OpenCode habla con proveedores a través de adaptadores del AI SDK. Para cualquier servidor “tipo OpenAI” se usa <code>@ai-sdk/openai-compatible</code>:</p>
+<pre><code>{
+  <span class="s">"provider"</span>: {
+    <span class="s">"motor"</span>: {
+      <span class="s">"npm"</span>: <span class="s">"@ai-sdk/openai-compatible"</span>,
+      <span class="s">"options"</span>: { <span class="s">"baseURL"</span>: <span class="s">"http://127.0.0.1:8765/v1"</span> },
+      <span class="s">"models"</span>: {
+        <span class="s">"Qwen/Qwen2.5-3B-Instruct"</span>: { <span class="s">"name"</span>: <span class="s">"Qwen2.5 3B"</span>, <span class="s">"tool_call"</span>: <span class="n">true</span> }
+      }
+    }
+  }
+}</code></pre>
+  <ul>
+    <li>El id completo del modelo es <code>proveedor/modelo</code> → <code>motor/Qwen/Qwen2.5-3B-Instruct</code>.</li>
+    <li><code>"tool_call": true</code> le dice a OpenCode que puede enviar herramientas a este modelo.</li>
+    <li>Elegirlo: <code>/models</code> en la TUI, o <code>opencode -m motor/Qwen/Qwen2.5-3B-Instruct</code>.</li>
+  </ul>
+  <div class="warn"><b>Puerto ocupado</b>Usamos el 8765 porque el 8000 lo tenía otro proceso. Si <code>baseURL</code> apunta a un puerto equivocado verás respuestas raras (nos pasó: <code>{"error":"No existe."}</code> venía de otro servidor, no del nuestro). Comprueba siempre con <code>curl /health</code>.</div>
+</section>
+
+<!-- 10 -->
+<section id="tests">
+  <h2 class="t"><span>10</span>Pruebas y límites</h2>
+  <p>Los tests (<code>tests/test_api.py</code>) usan <code>TestClient</code> de FastAPI y el modelo real, sin simular nada:</p>
+  <table>
+    <tr><th>Test</th><th>Comprueba</th></tr>
+    <tr><td>models_y_health</td><td>El modelo aparece cargado en <code>/v1/models</code></td></tr>
+    <tr><td>chat</td><td>Respuesta no vacía y <code>usage.completion_tokens &gt; 0</code></td></tr>
+    <tr><td>stream</td><td>Los eventos terminan en <code>[DONE]</code> y el texto reunido no está vacío</td></tr>
+    <tr><td>modelo_inexistente</td><td>Un modelo falso devuelve HTTP 400, no un 500</td></tr>
+    <tr><td>tool_call</td><td>Ciclo completo: llamada → resultado de herramienta → respuesta</td></tr>
+  </table>
+
+  <h3>Limitaciones (ejercicios para ampliar)</h3>
+  <div class="grid">
+    <div class="card"><h4>Una petición a la vez</h4><p>El <code>lock</code> serializa. Ejercicio: investigar batching.</p></div>
+    <div class="card"><h4>Sin caché entre turnos</h4><p>Cada petición recalcula todo el historial. Ejercicio: reutilizar <code>past_key_values</code> (KV cache).</p></div>
+    <div class="card"><h4>Sin cuantización</h4><p>fp16 llena el disco y la memoria. Ejercicio: cargar en 4/8 bits.</p></div>
+    <div class="card"><h4>Sin límite de contexto</h4><p>Un prompt largo (OpenCode envía uno enorme) puede agotar memoria. Ejercicio: truncar y devolver error claro.</p></div>
+    <div class="card"><h4>Tool-calling básico</h4><p>Solo formato Hermes/Qwen. Otros modelos usan otros formatos de tags.</p></div>
+    <div class="card"><h4>Sin autenticación</h4><p>Escucha solo en <code>127.0.0.1</code>; no lo expongas a la red sin añadir una clave.</p></div>
+  </div>
+</section>
+
+<!-- 11 -->
+<section id="preguntas">
+  <h2 class="t"><span>11</span>Preguntas de repaso</h2>
+  <details class="qa"><summary>¿Por qué <code>out[0][n_in:]</code> y no simplemente <code>out[0]</code>?</summary><div><code>generate()</code> devuelve prompt + texto nuevo concatenados. Cortar en <code>n_in</code> deja solo lo generado; si no, la respuesta repetiría la pregunta.</div></details>
+  <details class="qa"><summary>¿Qué pasa con <code>temperature: 0</code> si lo pasamos tal cual a <code>generate</code>?</summary><div>Transformers lanza un error porque divide por la temperatura. Por eso, cuando es 0, usamos <code>do_sample=False</code> (greedy) y no pasamos temperatura.</div></details>
+  <details class="qa"><summary>¿Por qué hay dos locks distintos?</summary><div><code>_reg_lock</code> protege el diccionario de modelos (cargas concurrentes). <code>lm.lock</code> protege un modelo concreto durante la generación. Protegen cosas distintas y a distinta escala de tiempo.</div></details>
+  <details class="qa"><summary>¿Por qué el hilo es <code>daemon=True</code>?</summary><div>Si el servidor se apaga a mitad de una generación, un hilo daemon no impide que el proceso termine.</div></details>
+  <details class="qa"><summary>Si cambio a otro modelo (p. ej. Llama), ¿funciona el tool-calling?</summary><div>El resto sí, pero <code>parse_tool_calls</code> busca <code>&lt;tool_call&gt;</code>. Llama usa otro formato, así que habría que adaptar el parser. La plantilla de chat sí se adapta sola porque viene con el modelo.</div></details>
+  <details class="qa"><summary>¿Por qué el modelo de 3B dice que lo creó Claude?</summary><div>Los modelos pequeños alucinan sobre sí mismos, y el prompt de sistema de OpenCode habla de Claude/Anthropic en su contexto. No es un fallo del motor: es calidad del modelo.</div></details>
+</section>
+
+<footer>Proyecto: <code>~/2026/motor-inferencia</code> · Modelo de ejemplo: Qwen2.5-3B-Instruct · Arranque: <code>./run.sh</code> (puerto 8765)</footer>
+</main>
+</div>
+
+<script>
+/* Escenas paso a paso: cada paso activa cajas/flechas y muestra un texto */
+function escena(prefijo, pasos, setup){
+  let i = -1;
+  const cap = document.getElementById('cap'+prefijo), nx = document.getElementById('next'+prefijo), pv = document.getElementById('prev'+prefijo);
+  function pinta(){
+    document.querySelectorAll('#stage'+prefijo+' .on').forEach(e=>e.classList.remove('on'));
+    pasos.slice(0, i+1).forEach((p,k)=>{ p.on.forEach(id=>{ const e=document.getElementById(id); if(e && (k===i || p.keep)) e.classList.add('on'); }); });
+    cap.innerHTML = i<0 ? 'Pulsa <b>Siguiente</b> para empezar.' : '<b>'+(i+1)+'/'+pasos.length+'.</b> '+pasos[i].txt;
+    if(setup) setup(i);
+    pv.disabled = i<0; nx.disabled = i>=pasos.length-1;
+  }
+  nx.onclick=()=>{ if(i<pasos.length-1){i++;pinta();} };
+  pv.onclick=()=>{ if(i>=0){i--;pinta();} };
+  pinta();
+  return {next:nx.onclick, prev:pv.onclick, el:document.getElementById('stage'+prefijo)};
+}
+const e1 = escena(1,[
+  {on:['b0','t0','a0'],  txt:'Escribes un mensaje en OpenCode. Este lo empaqueta como <code>POST /v1/chat/completions</code> con los mensajes y las herramientas disponibles.'},
+  {on:['b1','a1'],       txt:'<b>server.py</b> recibe el JSON y Pydantic lo valida. Se aplanan los mensajes y se comprueba que el modelo existe (si no, se carga).'},
+  {on:['b2','a2'],       txt:'El <b>tokenizer</b> aplica la plantilla de chat y convierte el texto en ids numéricos (un tensor) en el dispositivo de la GPU.'},
+  {on:['b3','t3','a3'],  txt:'<code>model.generate()</code> predice un token, lo añade al texto y repite hasta fin de frase o <code>max_tokens</code>. Esto es el 99% del tiempo.'},
+  {on:['b4','a4'],       txt:'Los ids se decodifican a texto. Si hay un bloque <code>&lt;tool_call&gt;</code>, se extrae como llamada a herramienta.'},
+  {on:['b1','b0','a5'],  txt:'El servidor empaqueta la respuesta en formato OpenAI (JSON o flujo SSE) y OpenCode la muestra o ejecuta la herramienta.'}
+]);
+const frases=['¿Capital de España?','→ " La"','→ " capital"','→ " es"','→ " Madrid"','→ "." → fin'];
+const e2 = escena(2,[
+  {on:['g0'], txt:'Partimos del prompt ya convertido a tokens.'},
+  {on:['g1','h0'], txt:'El modelo calcula un <b>logit</b> por cada token del vocabulario (~150 000 valores) y los pasa por softmax: son probabilidades.'},
+  {on:['g2','h1'], txt:'El <b>muestreo</b> elige un token. Con <code>temperature=0</code> siempre el más probable; con más, se sortea entre los candidatos (filtrados por <code>top_p</code>).'},
+  {on:['g3','h2'], txt:'Sale un token nuevo, por ejemplo <code>" La"</code>.'},
+  {on:['h3','g0'], txt:'Se <b>añade al prompt</b> y se vuelve a empezar. Así se construye la frase completa token a token, hasta que el modelo emite el token de fin.'}
+], function(i){ document.getElementById('gtxt').textContent = i<3 ? '—' : '" La"'; });
+document.addEventListener('keydown',ev=>{
+  const vis = [e1,e2].find(e=>{const r=e.el.getBoundingClientRect();return r.top<innerHeight*0.7&&r.bottom>innerHeight*0.2;});
+  if(!vis) return;
+  if(ev.key==='ArrowRight') vis.next(); else if(ev.key==='ArrowLeft') vis.prev();
+});
+</script>
+</body>
+</html>
